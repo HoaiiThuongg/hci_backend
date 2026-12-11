@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import re
+from collections import Counter
 from secrets import token_urlsafe
 
 from sqlalchemy import select
@@ -48,8 +49,11 @@ async def create_participant(db, participant, assignment, set_a, set_b):
     if await db.get(StudyParticipant, code) is not None:
         raise ProvisionError("Mã người tham gia đã được cấp.")
     items = list(await db.scalars(select(LessonItem).where(LessonItem.id.in_(ids))))
-    if len(items) != len(ids) or any(not item.is_active or item.item_type != "static" for item in items):
-        raise ProvisionError("Chỉ chọn ID của ký hiệu tĩnh đang hoạt động.")
+    if len(items) != len(ids) or any(not item.is_active or item.item_type not in ("static", "dynamic") for item in items):
+        raise ProvisionError("Chỉ chọn ký hiệu tĩnh hoặc động đang hoạt động.")
+    kinds = {item.id: item.item_type for item in items}
+    if Counter(kinds[item_id] for item_id in set_a) != Counter(kinds[item_id] for item_id in set_b):
+        raise ProvisionError("Hai bộ phải có cùng số lượng ký hiệu theo từng loại tĩnh và động.")
     if len({item.sign_label.strip().upper() for item in items}) != len(items):
         raise ProvisionError("Hai bộ không được lặp ký hiệu, kể cả từ các bài khác nhau.")
     token = token_urlsafe(18)

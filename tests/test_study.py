@@ -40,7 +40,10 @@ class StudyFlowTest(TestCase):
             code = "test-fixed-adaptive-code"
             other_code = "test-other-participant-code"
             with Session(sync_engine) as db:
-                db.add(Version(id=1, code="v1", name="Alphabet", order_index=1))
+                db.add_all([
+                    Version(id=1, code="v1", name="Alphabet", order_index=1),
+                    Version(id=2, code="v2", name="Words", order_index=2),
+                ])
                 db.add(Lesson(id=1, version_id=1, title="Letters", order_index=1))
                 db.add_all([
                     LessonItem(id=index, lesson_id=1, sign_label=label,
@@ -49,7 +52,7 @@ class StudyFlowTest(TestCase):
                 ])
                 db.add_all([
                     StudyParticipant(code="P01", access_digest=access_digest(code)),
-                    StudyParticipant(code="P02", access_digest=access_digest(other_code)),
+                    StudyParticipant(code="P02", access_digest=access_digest(other_code), questionnaire={"clarity": 2}),
                 ])
                 db.flush()
                 db.add_all([
@@ -139,7 +142,58 @@ class StudyFlowTest(TestCase):
             self.assertNotIn("P04", paired.text)
             profile = next(p["profile"] for p in overview["participants"] if p["code"] == "P01")
             self.assertEqual(profile["experience"], "none")
-            self.assertEqual(overview["questionnaire_stats"]["clarity"], {"count": 1, "mean": 5})
+            self.assertEqual(overview["questionnaire_stats"]["clarity"], {"count": 1, "mean": 2})
+            modern = overview["questionnaire_by_version"]["2"]["items"]
+            self.assertEqual(modern["clarity"]["mean"], 5)
+            self.assertEqual(modern["appearance"]["distribution"], [0, 0, 1, 0, 0])
+            self.assertEqual(modern["adaptive_detail"]["mean"], 4)
+            self.assertEqual((modern["adaptive_timing"]["count"], modern["adaptive_timing"]["not_applicable"]), (0, 1))
+            questionnaire = client.get(prefix + "/export/questionnaire")
+            self.assertEqual(questionnaire.status_code, 200)
+            answers = list(csv.DictReader(StringIO(questionnaire.text.lstrip("\ufeff"))))
+            self.assertEqual(len(answers), 2)
+            self.assertEqual((answers[0]["participant"], answers[0]["appearance"], answers[0]["adaptive_detail"]),
+                             ("P01", "3", "4"))
+            self.assertEqual(answers[0]["engagement"], "")
+            self.assertEqual((answers[0]["survey_version"], answers[0]["adaptive_timing"]), ("2", "N/A"))
+            self.assertEqual((answers[1]["survey_version"], answers[1]["clarity"]), ("1", "2"))
+            outside_library = {"title": "Apple", "label": "APPLE", "item_type": "dynamic", "difficulty": 2}
+            self.assertEqual(client.post(prefix + "/lessons", json=outside_library, headers=headers).status_code, 422)
+            for label in ("J", "Z", "THANK YOU", "BYE"):
+                payload = {"title": label, "label": label, "item_type": "dynamic", "difficulty": 2}
+                self.assertEqual(client.post(prefix + "/lessons", json=payload, headers=headers).status_code, 201)
+            catalog = client.get(prefix + "/catalog").json()
+            ids = {item["label"]: item["id"] for item in catalog if item["item_type"] == "dynamic"}
+            self.assertEqual(set(ids), {"J", "Z", "THANK YOU", "BYE"})
+            mixed = dict(participant="P05", assignment=1, set_a=[1, ids["J"]], set_b=[2, ids["Z"]])
+            self.assertEqual(client.post(prefix + "/participants", json={**mixed, "set_b": [ids["J"]]}, headers=headers).status_code, 422)
+            issued_mixed = client.post(prefix + "/participants", json=mixed, headers=headers)
+            self.assertEqual(issued_mixed.status_code, 200, issued_mixed.text)
+            access = {"code": issued_mixed.json()["access_code"]}
+            def study_post(route, payload):
+                response = client.post("/api/v1/study/" + route, json={**access, **payload})
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+            block = study_post("enroll", {
+                "name": "Mixed Test", "age": 23, "experience": "none", "camera_experience": "sometimes", "consent": True,
+            })
+            for expected in ([1, ids["J"]], [2, ids["Z"]]):
+                run_id = block["run_id"]
+                current = study_post("start", {"run_id": run_id})
+                for expected_id in expected:
+                    self.assertEqual(current["item_id"], expected_id)
+                    study_post("attempt", {"run_id": run_id, "observation": {
+                        "client_id": str(uuid4()), "revision": current["revision"], "item_id": expected_id,
+                        "status": "recognized", "is_correct": True, "duration_ms": 1200,
+                    }})
+                    current = study_post("resume", {})
+                block = study_post("survey", {"run_id": run_id, "helpfulness": 4})
+            self.assertEqual(block["phase"], "done")
+            dynamic = client.get(prefix + "/overview").json()["analysis_by_type"]["dynamic"]
+            self.assertEqual(dynamic["paired_count"], 1)
+            self.assertEqual(dynamic["analysis"]["adaptive"]["signs_correct"], 1)
+            summary = client.get(prefix + "/export/summary").text
+            self.assertIn(",dynamic,", summary)
             self.assertEqual(client.post(prefix + "/logout", headers=headers).status_code, 200)
             self.assertEqual(client.get(prefix + "/overview").status_code, 401)
 
@@ -192,6 +246,10 @@ class StudyFlowTest(TestCase):
                                  is_correct=False, feedback_level_shown=min(revision + 1, 3))
             self.assertEqual(post("attempt", observation)["item_finished"], revision == 5)
         self.assertFalse(post("resume", auth).get("questionnaire_submitted", False))
-        post("questionnaire", {**auth, "answers": {"clarity": 5}})
-        self.assertEqual(post("survey", {**adaptive, "helpfulness": 5})["phase"], "done")
+        post("questionnaire", {**auth, "answers": {"adaptive_detail": 6}}, 422)
+        post("questionnaire", {**auth, "version": 2, "answers": {
+            "clarity": 5, "appearance": 3, "adaptive_detail": 4, "adaptive_timing": None,
+        }})
+        completed = post("survey", {**adaptive, "helpfulness": 5})
+        self.assertEqual((completed["phase"], completed["adaptive_run_order"]), ("done", 2))
         self.assertEqual(post("resume", auth)["phase"], "done")

@@ -22,6 +22,7 @@ from app.models.lesson_item import LessonItem
 from app.models.version import Version
 from app.core.database import engine
 from app.models.base import Base
+from app.word_videos import word_video
 VERSIONS = [
     {
         "code": "v1",
@@ -494,7 +495,8 @@ async def seed_items(db, lesson, items, item_type):
     for index, item in enumerate(items, start=1):
         label = item["sign_label"]
 
-        media = MEDIA_BY_LABEL.get(label, {}) if item_type == "static" else {}
+        video = word_video(label) if item_type == "dynamic" else ""
+        media = MEDIA_BY_LABEL.get(label, {}) if item_type == "static" else {"demo_video": video} if video else {}
         existing = existing_by_label.get(label)
 
         # J và Z là ký hiệu động dù thuộc bảng chữ cái V1
@@ -505,8 +507,8 @@ async def seed_items(db, lesson, items, item_type):
         )
 
         if existing:
-            if not existing.media and media:
-                existing.media = media
+            if media and not (existing.media or {}).get("demo_video"):
+                existing.media = {**(existing.media or {}), **media}
                 print(f"[MEDIA] Đã bổ sung video cho {label}")
 
             # Cập nhật loại ký hiệu cho dữ liệu đã tồn tại

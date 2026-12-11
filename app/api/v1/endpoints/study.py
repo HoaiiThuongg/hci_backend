@@ -1,6 +1,7 @@
 from datetime import datetime
 from hashlib import sha256
 from typing import Literal
+from typing_extensions import TypedDict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -41,13 +42,27 @@ class Enrollment(Access):
     consent: Literal[True]
 
 
+SurveyItem = Literal[
+    "learnability", "efficiency", "effectiveness", "recovery", "satisfaction", "clarity",
+    "appearance", "engagement", "adaptive_actionable", "adaptive_timing",
+    "adaptive_detail", "adaptive_preference",
+]
+
+
 class FinalSurvey(Access):
-    answers: dict[Literal["learnability", "efficiency", "effectiveness", "recovery", "satisfaction", "clarity"], int] = Field(default_factory=dict)
+    version: Literal[1, 2] = 1
+    answers: dict[SurveyItem, int | None] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_answers(self):
-        if any(not 1 <= value <= 5 for value in self.answers.values()):
-            raise ValueError("Điểm khảo sát phải từ 1 đến 5.")
+        for key, value in self.answers.items():
+            if value is None:
+                if self.version != 2 or key not in (
+                    "adaptive_actionable", "adaptive_timing", "adaptive_detail",
+                ):
+                    raise ValueError("Câu này chỉ nhận điểm từ 1 đến 5.")
+            elif not 1 <= value <= 5:
+                raise ValueError("Điểm khảo sát phải từ 1 đến 5.")
         return self
 
 
@@ -75,6 +90,20 @@ class ComponentHistory(BaseModel):
     fixed_after_level: dict[Literal["1", "2", "3"], int] = Field(default_factory=dict)
 
 
+class PracticeHistory(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    failed_attempts: int = Field(default=0, ge=0)
+
+
+class FeedbackHistory(TypedDict, total=False):
+    __pydantic_config__ = ConfigDict(extra="forbid")
+    H: ComponentHistory
+    L: ComponentHistory
+    O: ComponentHistory
+    M: ComponentHistory
+    _practice: PracticeHistory
+
+
 class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -93,7 +122,7 @@ class Observation(BaseModel):
     feedback_error_type: Literal["handshape", "orientation", "location", "movement"] | None = None
     feedback_version: str | None = Field(default=None, max_length=100)
     errors: list[ErrorObservation] = Field(default_factory=list, max_length=4)
-    history: dict[Literal["H", "L", "O", "M"], ComponentHistory] = Field(default_factory=dict)
+    history: FeedbackHistory = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_grade(self):
@@ -139,7 +168,15 @@ async def owned_run(payload: RunAccess, db: AsyncSession):
 async def state(participant: StudyParticipant, db: AsyncSession):
     run = await current_run(participant, db)
     if run is None:
-        return {"participant": participant.code, "phase": "done", "profile_complete": participant.profile is not None, "questionnaire_submitted": participant.questionnaire is not None}
+        adaptive_order = await db.scalar(select(StudyRun.run_order).where(
+            StudyRun.participant_code == participant.code, StudyRun.condition == "adaptive",
+        ))
+        return {
+            "participant": participant.code, "phase": "done",
+            "profile_complete": participant.profile is not None,
+            "questionnaire_submitted": participant.questionnaire is not None,
+            "adaptive_run_order": adaptive_order,
+        }
     item = None
     if run.ended_at is None:
         item = await db.get(LessonItem, run.item_ids[run.item_index])
@@ -190,7 +227,7 @@ async def questionnaire(payload: FinalSurvey, db: AsyncSession = Depends(get_db)
     if unfinished is not None:
         raise HTTPException(409, "Hãy hoàn thành cả hai bộ trước khi trả lời khảo sát.")
     if payload.answers:
-        participant.questionnaire = payload.answers
+        participant.questionnaire = {"_version": payload.version, **payload.answers}
         await db.commit()
     return {"ok": True}
 
