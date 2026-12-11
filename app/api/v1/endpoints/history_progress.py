@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.models.user_lesson_progress import UserLessonProgress
@@ -23,6 +24,7 @@ async def get_user_history(user_id: int, db: AsyncSession = Depends(get_db)):
     """Lịch sử học (danh sách các lượt attempt gần đây của user)."""
     stmt = (
         select(Attempt)
+        .options(selectinload(Attempt.errors))
         .where(Attempt.user_id == user_id)
         .order_by(Attempt.created_at.desc(), Attempt.id.desc())  # id desc: tiebreak khi 2 attempt cùng giây
         .limit(50)

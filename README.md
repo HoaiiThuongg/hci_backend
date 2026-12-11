@@ -451,3 +451,61 @@ Muốn dùng MSSQL (Windows): tạo `.env` với `DATABASE_URL=mssql+aioodbc://.
 error envelope `{error_code, message, details}`, POST /attempts lưu attempt_errors +
 feedback_level_shown + response đầy đủ, seed data, POST /users bỏ bắt buộc email,
 statistics by_label, bỏ route trùng, POST /versions/{vid}/lessons hoạt động.
+
+## User testing Fixed và Adaptive
+
+Trên backend staging, dùng `DATABASE_URL` của DB lưu bền và chạy `python -m alembic upgrade head`.
+Build frontend với `VITE_USE_MOCK=false`, URL BE/AI của staging và mở trang `/study` qua HTTPS.
+Kiểm tra trước các ID của hai bộ ký hiệu tĩnh qua API bài học. Hai bộ cần cùng số ký hiệu,
+khác chữ và có độ khó tương đương. Các số dưới đây là ví dụ, thay bằng ID đã pilot trên staging.
+
+```powershell
+python -m app.study_admin provision P01 --assignment 1 --set-a 1 2 3 --set-b 4 5 6
+python -m app.study_admin export signora-study.csv
+```
+
+Cấp mã riêng do lệnh `provision` in ra cho từng người sau khi đã lấy đồng thuận.
+Mã cho phép mở lại cả hai lượt đã phân công. Chỉ gửi mã cho đúng người và dùng tab riêng khi
+đổi người trên máy chung. Lệnh từ chối tạo trùng mã người tham gia. Lưu danh sách liên hệ,
+đồng thuận và mã cấp riêng trong nơi có giới hạn quyền truy cập.
+
+| Assignment | Lượt 1 | Lượt 2 |
+|---|---|---|
+| 1 | Fixed A | Adaptive B |
+| 2 | Adaptive A | Fixed B |
+| 3 | Fixed B | Adaptive A |
+| 4 | Adaptive B | Fixed A |
+
+Mỗi chữ kết thúc khi chấm đúng hoặc đạt 6 lần thử hợp lệ (lỗi đầu tiên và tối đa 5 lần sửa).
+Sự cố AI/camera trong màn luyện tập có dòng riêng và không tăng số lần thử hợp lệ.
+Nếu mất kết nối lúc lưu, dùng **Đồng bộ và tiếp tục** trong cùng tab. Trạng thái đã lưu
+có thể khôi phục bằng mã tham gia. Thời gian hoàn thành là thời gian thực giữa lúc bắt đầu
+và lần chấm cuối, bao gồm thời gian nghỉ trong lượt. CSV dùng UTC. `helpfulness=0`
+là người tham gia chọn chưa nhận được gợi ý. Điểm hiểu phản hồi, SUS và quan sát U1–U7 vẫn
+thu trên phiếu theo mã người/mã lượt. CSV có dữ liệu theo mã; mã vào ca không xuất ra CSV.
+
+### Trang điều phối nghiên cứu
+
+Trang người tham gia: `/study`. Đăng nhập điều phối: `/study/admin/login`.
+Trong thư mục backend, tạo hash cho từng người điều phối bằng lệnh sau. Mật khẩu nhập tương tác.
+
+```powershell
+.\.venv\Scripts\python.exe -m app.core.study_admin_auth
+```
+
+Thêm vào `backend/.env` hoặc biến môi trường backend, thay giá trị ví dụ bằng hash vừa in:
+
+```dotenv
+STUDY_ADMIN_ACCOUNTS='{"admin":"<salt>:<hash>"}'
+```
+
+Trên máy phát triển qua HTTP, đặt thêm `STUDY_ADMIN_SECURE_COOKIE=false` và khởi động lại
+backend. Vite chuyển tiếp API quản trị đến `127.0.0.1:8002`. Trên môi trường HTTPS, để
+`STUDY_ADMIN_SECURE_COOKIE=true` và cấu hình reverse proxy chuyển `/api/v1/study-admin/*`
+đến backend trên cùng origin với frontend. Đặt SPA fallback để tải trực tiếp được
+`/study/admin/login` và `/study/admin`.
+
+Phiên quản trị và giới hạn đăng nhập được lưu trong RAM. Chạy backend với một worker
+cho khu điều phối này. Sau mỗi lần restart, điều phối viên đăng nhập lại. Dữ liệu
+nghiên cứu dùng cùng database với trang người tham gia. Nếu cần nhiều worker, chuyển
+phiên và giới hạn đăng nhập sang kho dùng chung trước khi tăng số worker.

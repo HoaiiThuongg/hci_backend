@@ -10,3 +10,4 @@ from app.models.attempt_error import AttemptError
 from app.models.feedback import Feedback
 from app.models.app_settings import AppSettings
 from app.models.collector_sample import CollectorSample
+from app.models.study import StudyParticipant, StudyRun, StudyAttempt

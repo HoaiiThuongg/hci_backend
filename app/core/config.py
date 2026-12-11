@@ -12,6 +12,8 @@ class Settings(BaseSettings):
 
     # CORS: danh sách origin FE được phép gọi, phân cách bằng dấu phẩy
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    STUDY_ADMIN_ACCOUNTS: dict[str, str] = {}
+    STUDY_ADMIN_SECURE_COOKIE: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",
